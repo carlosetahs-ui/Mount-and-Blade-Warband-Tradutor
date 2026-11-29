@@ -1,6 +1,7 @@
 """Integridade dos IDs e do formato CSV antes da substituição dos arquivos."""
 import argparse
 import contextlib
+import errno
 import io
 import sys
 import tempfile
@@ -90,6 +91,42 @@ class CsvIntegrityTests(unittest.TestCase):
         self.assertIsNone(entries[0].key)
         self.assertEqual(entries[0].raw, rows[0][1])
         self.assertEqual(entries[1].key, rows[1][0])
+
+    def test_writer_retries_a_windows_access_denial(self):
+        mbloc.write_csv(self.target, [("a", "Original")])
+        replace = Path.replace
+        denied = PermissionError(errno.EACCES, "Acesso negado")
+        denied.winerror = 5
+        attempts = []
+
+        def replace_after_denial(temp, target):
+            attempts.append(temp)
+            self.assertEqual(target.read_bytes(), b"a|Original\n")
+            if len(attempts) == 1:
+                raise denied
+            return replace(temp, target)
+
+        with patch.object(Path, "replace", replace_after_denial), patch.object(mbloc.time, "sleep") as sleep:
+            mbloc.write_csv(self.target, [("a", "Novo")])
+
+        sleep.assert_called_once()
+        self.assertEqual(attempts, [attempts[0], attempts[0]])
+        self.assertEqual(self.target.read_bytes(), b"a|Novo\n")
+        self.assertEqual(list(self.target.parent.glob("*.tmp")), [])
+
+    def test_writer_preserves_original_when_windows_lock_persists(self):
+        mbloc.write_csv(self.target, [("a", "Original")])
+        locked = PermissionError(errno.EACCES, "Arquivo em uso")
+        locked.winerror = 32
+        with patch.object(Path, "replace", side_effect=locked) as replace, patch.object(mbloc.time, "sleep") as sleep:
+            with self.assertRaisesRegex(PermissionError, "Feche o arquivo.*retomar pelo cache") as failure:
+                mbloc.write_csv(self.target, [("a", "Novo")])
+
+        self.assertEqual(failure.exception.filename, str(self.target))
+        self.assertEqual(replace.call_count, 6)
+        self.assertEqual(sleep.call_count, 5)
+        self.assertEqual(self.target.read_bytes(), b"a|Original\n")
+        self.assertEqual(list(self.target.parent.glob("*.tmp")), [])
 
     def test_check_rejects_reordered_ids_but_allows_different_comments(self):
         self.target.parent.mkdir(parents=True)

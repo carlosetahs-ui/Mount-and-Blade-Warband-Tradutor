@@ -408,8 +408,8 @@ def cmd_translate(cfg, args):
 
             def save_progress():
                 nonlocal first_save
-                mbloc.write_csv(target, result, lf.bom, source=lf)
                 if dirty or first_save:
+                    mbloc.write_csv(target, result, lf.bom, source=lf)
                     cache.remember_output(target, {key: records[key] for key in dirty}, replace=first_save)
                     dirty.clear()
                     first_save = False

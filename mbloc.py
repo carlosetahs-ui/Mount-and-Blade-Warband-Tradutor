@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -134,10 +135,32 @@ def write_csv(path: Path, entries: list[tuple[str | None, str]], bom: bool = Fal
             fh.write("\n".join(lines) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
-        tmp.replace(path)  # arquivo temporário exclusivo, no mesmo volume
-    finally:
+        # No Windows, outro processo pode bloquear brevemente a troca do arquivo.
+        for delay in (0.1, 0.2, 0.4, 0.8, 1.6, 0):
+            try:
+                tmp.replace(path)  # arquivo temporário exclusivo, no mesmo volume
+            except PermissionError as exc:
+                winerror = getattr(exc, "winerror", None)
+                if winerror not in (5, 32, 33):
+                    raise
+                if delay == 0:
+                    raise PermissionError(
+                        exc.errno,
+                        "Não foi possível substituir o CSV. Feche o arquivo se estiver aberto, "
+                        "verifique se está como somente leitura e confira as permissões da pasta. "
+                        "Execute o mesmo comando para retomar pelo cache.",
+                        str(path), winerror,
+                    ) from exc
+                time.sleep(delay)
+            else:
+                return
+    except BaseException as exc:
         if tmp is not None:
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                exc.add_note(f"Falha ao remover o temporário {tmp}: {cleanup_error}")
+        raise
 
 
 def marker_spans(text: str):
