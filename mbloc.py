@@ -71,7 +71,24 @@ def read_csv(path: Path) -> LocFile:
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        text = data.decode("cp1252")
+        # Alguns CSVs do Warband misturam texto UTF-8 com bytes isolados
+        # Windows-1252 (por exemplo, um travessão 0x97). O fallback direto
+        # para cp1252 falha em bytes indefinidos, como 0x81, e também
+        # corrompe sequências UTF-8 válidas presentes no mesmo arquivo.
+        text = data.decode("utf-8-sig", errors="surrogateescape")
+        chars = []
+        for char in text:
+            codepoint = ord(char)
+            if 0xDC80 <= codepoint <= 0xDCFF:
+                byte = codepoint - 0xDC00
+                try:
+                    chars.append(bytes((byte,)).decode("cp1252"))
+                except UnicodeDecodeError:
+                    # Preserve o byte indefinido como controle Latin-1.
+                    chars.append(chr(byte))
+            else:
+                chars.append(char)
+        text = "".join(chars)
     lf = LocFile(path=path, bom=bom)
     # Só \n separa linhas. splitlines() também corta em \x0b, \x0c, \x85 e
     # \u2028, que podem aparecer dentro de um texto do mod.
